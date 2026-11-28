@@ -2,6 +2,7 @@ local max, min = math.max, math.min
 local floor, ceil = math.floor, math.ceil
 local builder  = require("mpp.builder")
 local mpp_util = require("mpp.mpp_util")
+local balancers = require("mpp.balancers")
 local EAST, NORTH, SOUTH, WEST, ROTATION = mpp_util.directions()
 local coord_convert, coord_revert = mpp_util.coord_convert, mpp_util.coord_revert
 
@@ -19,7 +20,6 @@ local coord_convert, coord_revert = mpp_util.coord_convert, mpp_util.coord_rever
 ---@field is_space boolean?
 ---@field landfill_choice boolean? Omit landfill if true
 ---@field space_landfill_choice string?
----@field _landfill_stats {checked: number, water: number, placed: number}?
 
 ---@class BeltOutputPosition
 ---@field x number
@@ -100,12 +100,78 @@ function belt_planner.push_belt_planner_step(player, spec)
 	table.insert(belt_planner_stack, spec)
 end
 
+---@param count number
+---@return table? balancer Smallest x-8 balancer that fits the belt count
+local function find_balancer(count)
+	-- The balancers are express only because yellow and red undergrounds can't reach far enough
+	if not prototypes.entity["express-splitter"] then return end
+	for size = count, 20 do
+		if balancers[size] then return balancers[size] end
+	end
+end
+
+--- Tags the inputs for the belt planner, leaving spare inputs of a larger balancer empty.
+--- shortcut: flipping the blueprint moves the "main" input to the wrong side, same as the plain belt strip
+---@param balancer table
+---@param count number
+---@return BlueprintEntity[]
+local function balancer_entities(balancer, count)
+	local ents = table.deepcopy(balancer.entities)
+	local bottom = -math.huge
+	for _, ent in ipairs(ents) do bottom = max(bottom, ent.position.y) end
+	
+	local inputs = balancer.inputs
+	local first = floor((#inputs - count) / 2) + 1
+	local main_x = inputs[first]
+	local last_x = inputs[first + count - 1]
+	
+	for i, ent in ipairs(ents) do
+		ent.entity_number = i
+		local x = ent.position.x
+		if ent.position.y == bottom and ent.name == "express-transport-belt" and x >= main_x and x <= last_x then
+			ent.tags = {mpp_belt_planner = x == main_x and "main" or "delete"}
+		end
+	end
+	return ents
+end
+
+---@param ents BlueprintEntity[]
+---@param tile_name string
+---@return Tile[]
+local function landfill_tiles(ents, tile_name)
+	local tiles = {}
+	for _, ent in ipairs(ents) do
+		local x, y = ent.position.x, ent.position.y
+		if ent.name == "express-splitter" then
+			local vertical = (ent.direction or 0) % 8 == 0
+			local dx, dy = vertical and .5 or 0, vertical and 0 or .5
+			tiles[#tiles+1] = {name = tile_name, position = {x = floor(x - dx), y = floor(y - dy)}}
+			tiles[#tiles+1] = {name = tile_name, position = {x = floor(x + dx), y = floor(y + dy)}}
+		else
+			tiles[#tiles+1] = {name = tile_name, position = {x = floor(x), y = floor(y)}}
+		end
+	end
+	return tiles
+end
+
 ---@param state SimpleState
 ---@param spec BeltPlannerSpecification
 function belt_planner.give_blueprint(state, spec)
 	local ply = state.player
 	local stack = ply.cursor_stack --[[@as LuaItemStack]]
 	stack.set_stack("mpp-blueprint-belt-planner")
+	
+	local balancer = find_balancer(spec.count)
+	if balancer then
+		local ents = balancer_entities(balancer, spec.count)
+		stack.set_blueprint_entities(ents)
+		local tile_name = state.is_space and state.space_landfill_choice or "landfill"
+		if prototypes.tile[tile_name] then
+			stack.set_blueprint_tiles(landfill_tiles(ents, tile_name))
+		end
+		ply.cursor_stack_temporary = true
+		return stack
+	end
 	
 	---@type BlueprintEntity[]
 	local ents = {}
@@ -146,9 +212,8 @@ function belt_planner.layout(state)
 	-- local belt_direction = mpp_util.clamped_rotation(((-defines.direction[state.direction_choice]) % ROTATION)-EAST, world_direction)
 	local belt_direction = world_direction
 	
-	-- Landfill goes under belts the same way the main layout does under its entities
-	state._landfill_stats = {checked=0, water=0, placed=0}
-	local create_entity = builder.create_entity_builder(state, {do_deconstruction=true, do_landfill=not state.landfill_choice})
+	-- Belts can't be built on water, so always landfill under them regardless of the omit landfill choice
+	local create_entity = builder.create_entity_builder(state, {do_deconstruction=true, do_landfill=true})
 	
 	-- rendering.clear()
 
@@ -441,12 +506,6 @@ function belt_planner.layout(state)
 	else
 		output_positions = plan_vertical(tx, ty, belt_direction)
 	end
-
-	-- TEMP diagnostics for belt planner landfill
-	local stats = state._landfill_stats
-	state.player.print(("[MPP] belt planner landfill: enabled=%s space=%s, belt tiles checked=%d, water=%d, landfill ghosts placed=%d"):format(
-		tostring(not state.landfill_choice), tostring(state.is_space), stats.checked, stats.water, stats.placed
-	))
 	
 	--[[ debug rendering
 	local C = state.coords

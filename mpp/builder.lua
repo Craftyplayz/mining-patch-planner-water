@@ -62,9 +62,6 @@ function builder.create_entity_builder(state, opts)
 	---@param x number
 	---@param y number
 	local function place_landfill(x, y)
-		local stats = state._landfill_stats
-		if stats then stats.checked = stats.checked + 1 end
-		
 		local fill = surface.get_tile(floor(x), floor(y))
 		if not fill.valid or fill.name == "out-of-map" then return end
 		
@@ -74,7 +71,6 @@ function builder.create_entity_builder(state, opts)
 			cover_tile = fill.name == "se-space" and space_landfill_tile or nil
 		end
 		if not cover_tile then return end
-		if stats then stats.water = stats.water + 1 end
 		
 		local tile_ghost = surface.create_entity{
 			raise_built=true,
@@ -84,11 +80,8 @@ function builder.create_entity_builder(state, opts)
 			position=fill.position,
 			inner_name=cover_tile.name,
 		}
-		if tile_ghost then
-			if stats then stats.placed = stats.placed + 1 end
-			if collected_ghosts then
-				collected_ghosts[#collected_ghosts+1] = tile_ghost
-			end
+		if tile_ghost and collected_ghosts then
+			collected_ghosts[#collected_ghosts+1] = tile_ghost
 		end
 	end
 
